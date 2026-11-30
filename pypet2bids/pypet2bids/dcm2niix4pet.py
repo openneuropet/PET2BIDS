@@ -62,9 +62,11 @@ try:
         reduce_dicom_frames,
     )
     from sort_dcm import sort_dicom_files
+    import timing
 except ModuleNotFoundError:
     import pypet2bids.helper_functions as helper_functions
     import pypet2bids.is_pet as is_pet
+    import pypet2bids.timing as timing
     from pypet2bids.update_json_pet_file import (
         check_json,
         update_json_with_dicom_value,
@@ -235,6 +237,54 @@ def use_included_binary():
         return dcm2niix_binary
     else:
         return None
+
+
+
+def check_frame_timing(json_path):
+    """Repair or flag broken frame start times in a PET sidecar.
+
+    Some scanners (e.g. GE Discovery LS dynamics) stamp every frame with the
+    same AcquisitionTime, so dcm2niix writes FrameTimesStart = [0, 0, ...].
+    FrameReferenceTime still varies per frame. For GE it is the frame start
+    (171/171 series in an NCI Imaging Data Commons survey), so it is used
+    directly. For other vendors the suggested starts are logged rather than
+    written, because their conventions (midpoint, Tave) are less certain.
+    """
+    sidecar = JsonMAJ(json_path=str(json_path), bids_null=True)
+    fts = sidecar.get("FrameTimesStart")
+    frt = sidecar.get("FrameReferenceTime")
+    dur = sidecar.get("FrameDuration")
+    manufacturer = sidecar.get("Manufacturer")
+    if (
+        isinstance(fts, list)
+        and isinstance(frt, list)
+        and isinstance(dur, list)
+        and len(fts) == len(frt) == len(dur) > 1
+        and len(set(fts)) < len(fts)
+        and len(set(frt)) == len(frt)
+    ):
+        starts = timing.frame_starts_from_reference_times(
+            frt, dur, manufacturer, sidecar.get("RadionuclideHalfLife")
+        )
+        if starts is not None and str(manufacturer).upper().startswith("GE"):
+            sidecar.update({"FrameTimesStart": starts})
+            logger.warning(
+                "FrameTimesStart repeated values across frames (frames share one "
+                "AcquisitionTime); replaced with FrameReferenceTime, which GE "
+                "writes as the frame start."
+            )
+        else:
+            # ERROR level so it is shown by default (non-verbose runs show errors only)
+            logger.error(
+                "FrameTimesStart repeats values across frames, so frame start times "
+                "are unreliable. FrameReferenceTime-based estimate under the "
+                f"{manufacturer} convention: {starts}. Supply FrameTimesStart "
+                "with --kwargs if known."
+            )
+    for problem in timing.frame_timing_problems(
+        json.loads(Path(json_path).read_text())
+    ):
+        logger.error(f"Frame timing check: {problem} ({json_path})")
 
 
 class Dcm2niix4PET:
@@ -890,6 +940,8 @@ class Dcm2niix4PET:
                         should_value = update_json.get(should)
                         if should_value and type(should_value) is not list:
                             update_json.update({should: [should_value]})
+
+                    check_frame_timing(created)
 
                     # next we check to see if any of the additional user supplied arguments (kwargs) correspond to
                     # any of the missing tags in our sidecars

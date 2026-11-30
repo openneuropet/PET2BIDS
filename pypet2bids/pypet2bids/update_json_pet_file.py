@@ -17,6 +17,7 @@ from pandas import Timestamp
 
 try:
     import helper_functions
+    import timing
 
     # The import of is_pet is deferred to get_metadata_from_spreadsheet() to
     # prevent circular import
@@ -24,6 +25,7 @@ try:
     import pet_metadata as metadata
 except ModuleNotFoundError:
     import pypet2bids.helper_functions as helper_functions
+    import pypet2bids.timing as timing
 
     # The import of is_pet is deferred to get_metadata_from_spreadsheet() to
     # prevent circular import
@@ -304,12 +306,31 @@ def update_json_with_dicom_value(
             or missing_values.get("ScanStart")["value"] is False
         ):
             json_updater.update({"ScanStart": 0})
-    if missing_values.get("InjectionStart", None):
+    if missing_values.get("InjectionStart", None) and "InjectionStart" not in additional_arguments:
         if (
             missing_values.get("InjectionStart")["key"] is False
             or missing_values.get("InjectionStart")["value"] is False
         ):
-            json_updater.update({"InjectionStart": 0})
+            # BIDS: InjectionStart is DICOM Radiopharmaceutical Start Time (0018,1072)
+            # relative to TimeZero. TimeZero is usually Series Time, which for static
+            # scans is typically about an hour after injection, so this is negative.
+            # Never write a placeholder 0: it looks like a real value and erases
+            # time since injection (needed for SUV and SUVR windows).
+            time_zero = additional_arguments.get("TimeZero") or json_updater.get("TimeZero")
+            injection_start = timing.injection_start_seconds(dicom_header, time_zero)
+            if injection_start is not None:
+                json_updater.update({"InjectionStart": injection_start})
+                logger.info(
+                    f"InjectionStart set to {injection_start} s from Radiopharmaceutical "
+                    f"Start Time relative to TimeZero {time_zero}"
+                )
+            else:
+                logger.error(
+                    f"InjectionStart could not be determined for {path_to_json}: no "
+                    "Radiopharmaceutical Start Time in the DICOM or no TimeZero. "
+                    "Supply it with --kwargs InjectionStart=<seconds relative to TimeZero>.",
+                    extra={"display_levelname": helper_functions.BIDS_INVALID_LABEL},
+                )
 
     # check to see if units are BQML
     json_updater = JsonMAJ(str(path_to_json), bids_null=True)
