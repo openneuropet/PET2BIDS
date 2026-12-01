@@ -320,9 +320,17 @@ def update_json_with_dicom_value(
             injection_start = timing.injection_start_seconds(dicom_header, time_zero)
             if injection_start is not None:
                 json_updater.update({"InjectionStart": injection_start})
-                logger.info(
-                    f"InjectionStart set to {injection_start} s from Radiopharmaceutical "
-                    f"Start Time relative to TimeZero {time_zero}"
+                # WARNING, not INFO, so it shows in default runs. At some sites
+                # (0018,1072) holds the dose-calibrator measurement time, which
+                # precedes the actual injection by ~30 s to 5 min. Users with the
+                # true injection time (e.g. from paper QA records) should supply it.
+                logger.warning(
+                    f"InjectionStart set to {injection_start} s from DICOM "
+                    f"Radiopharmaceutical Start Time (0018,1072) relative to TimeZero "
+                    f"{time_zero}. At some sites this tag holds the dose-measurement "
+                    "time, typically 30 s to 5 min before the actual injection. If you "
+                    "know the true injection time, supply it with "
+                    "--kwargs InjectionStart=<seconds relative to TimeZero>."
                 )
             else:
                 logger.error(

@@ -75,6 +75,24 @@ def test_sidecar_injection_start_from_dicom(tmp_path):
     assert json.loads(p.read_text())["InjectionStart"] == -5790.0
 
 
+def test_sidecar_injection_start_warns_about_source(tmp_path, monkeypatch):
+    # The derived value must be visible in default runs, and must say that
+    # (0018,1072) may be the dose-measurement time rather than the injection.
+    from pypet2bids import update_json_pet_file
+
+    messages = []
+    monkeypatch.setattr(
+        update_json_pet_file.logger,
+        "warning",
+        lambda msg, *a, **k: messages.append(msg),
+    )
+    p = tmp_path / "sidecar.json"
+    p.write_text(json.dumps({"TimeZero": "14:25:30"}))
+    hdr = _header(RadiopharmaceuticalStartTime="124900")
+    update_json_with_dicom_value(p, MISSING_INJECTION, hdr)
+    assert any("(0018,1072)" in m and "dose-measurement" in m for m in messages)
+
+
 def test_sidecar_injection_start_relative_to_new_time_zero(tmp_path):
     # TimeZero is filled from SeriesTime in the same call
     p = tmp_path / "sidecar.json"
