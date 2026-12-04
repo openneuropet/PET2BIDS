@@ -354,10 +354,10 @@ for f = 1:numel(radiofields)
     field = radiofields{f};
     if isfield(dataout, field)
         metadata.(field) = dataout.(field);
-        unitfield = [field 'Units'];
-        if isfield(dataout, unitfield)
-            metadata.(unitfield) = dataout.(unitfield);
-        end
+    end
+    unitfield = [field 'Units'];
+    if isfield(dataout, unitfield)
+        metadata.(unitfield) = dataout.(unitfield);
     end
 end
 
