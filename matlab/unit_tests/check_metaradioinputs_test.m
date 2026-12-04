@@ -196,6 +196,15 @@ assert_close(standard_first.MolarActivity, 30);
 assert_close(legacy_first.TracerMolecularWeight, 300);
 assert_close(legacy_first.MolarActivity, 30);
 
+% A supplied molecular-weight unit should survive without a weight value.
+for unit_field = {'TracerMolecularWeightUnits', 'MolecularWeightUnits'}
+    metadata = get_pet_metadata(common{1:10}, 'InjectedRadioactivity', 100, ...
+        unit_field{1}, 'kg/mol');
+    assert(strcmp(metadata.TracerMolecularWeightUnits, 'kg/mol'));
+    assert(~isfield(metadata, 'TracerMolecularWeight'));
+    assert(~isfield(metadata, 'MolecularWeightUnits'));
+end
+
 % Null-like molecular-weight arguments without units must not survive the
 % normalized builder output or make it read an undefined unit variable.
 for alias = {'TracerMolecularWeight', 'MolecularWeight'}
