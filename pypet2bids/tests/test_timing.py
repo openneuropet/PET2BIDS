@@ -4,10 +4,8 @@ import pytest
 from pydicom.dataset import Dataset
 
 from pypet2bids import timing
-from pypet2bids.dcm2niix4pet import check_frame_timing
 from pypet2bids.update_json_pet_file import update_json_with_dicom_value
 
-F18 = 6586.2
 MISSING_INJECTION = {"InjectionStart": {"key": False, "value": False}}
 
 
@@ -122,115 +120,62 @@ def test_sidecar_injection_start_user_value_wins(tmp_path):
     )  # applied later from kwargs
 
 
-# --- Frame Reference Time conventions ------------------------------------------
+# --- static vs dynamic ---------------------------------------------------------
 
 
-def test_tave_matches_dicom_example():
-    assert timing.tave_offset(300, F18) == pytest.approx(149.605, abs=5e-4)
+def test_is_dynamic_from_sidecar_frames():
+    assert timing.is_dynamic({"FrameDuration": [60, 60, 120]})
+    assert not timing.is_dynamic({"FrameDuration": [1200]})
+    assert not timing.is_dynamic({})
 
 
-@pytest.mark.parametrize(
-    "manufacturer, duration, expected",
-    [
-        ("GE", 300, 0.0),
-        ("GE MEDICAL SYSTEMS", 300, 0.0),
-        ("Philips", 300, 150.0),
-        ("Siemens", 60, 30.0),
-        ("SIEMENS", 300, 149.605),
-        ("UIH", 300, None),
-    ],
-)
-def test_frame_reference_offset(manufacturer, duration, expected):
-    got = timing.frame_reference_offset(manufacturer, duration, F18)
-    if expected is None:
-        assert got is None
-    else:
-        assert got == pytest.approx(expected, abs=5e-4)
+def test_is_dynamic_falls_back_to_dicom():
+    ds = Dataset()
+    ds.NumberOfTimeSlices = 26
+    assert timing.is_dynamic({}, ds)
+    ds = Dataset()
+    ds.SeriesType = ["DYNAMIC", "IMAGE"]
+    assert timing.is_dynamic({}, ds)
+    ds = Dataset()
+    ds.SeriesType = ["WHOLE BODY", "IMAGE"]
+    assert not timing.is_dynamic({}, ds)
 
 
-# --- frame timing checks / repair ----------------------------------------------
+def test_sidecar_dynamic_keeps_zero(tmp_path):
+    p = tmp_path / "sidecar.json"
+    p.write_text(json.dumps({"TimeZero": "10:00:00", "FrameDuration": [60, 60, 120]}))
+    hdr = _header(RadiopharmaceuticalStartTime="095950")
+    update_json_with_dicom_value(p, MISSING_INJECTION, hdr)
+    assert json.loads(p.read_text())["InjectionStart"] == 0
 
 
-def test_problems_flags_repeated_starts():
-    probs = timing.frame_timing_problems(
-        {
-            "FrameTimesStart": [0, 0, 0],
-            "FrameDuration": [5, 5, 5],
-            "FrameReferenceTime": [0, 5, 10],
-            "Manufacturer": "GE",
-        }
+def test_sidecar_dynamic_zero_without_dicom_time(tmp_path):
+    p = tmp_path / "sidecar.json"
+    p.write_text(json.dumps({"TimeZero": "10:00:00", "FrameDuration": [60, 60]}))
+    update_json_with_dicom_value(p, MISSING_INJECTION, Dataset())
+    assert json.loads(p.read_text())["InjectionStart"] == 0
+
+
+def test_sidecar_dynamic_warns_when_dicom_disagrees(tmp_path, monkeypatch):
+    from pypet2bids import update_json_pet_file
+
+    messages = []
+    monkeypatch.setattr(
+        update_json_pet_file.logger,
+        "warning",
+        lambda msg, *a, **k: messages.append(msg),
     )
-    assert any("repeats" in p for p in probs)
+    p = tmp_path / "sidecar.json"
+    p.write_text(json.dumps({"TimeZero": "10:00:00", "FrameDuration": [60, 60]}))
+    hdr = _header(RadiopharmaceuticalStartTime="093000")
+    update_json_with_dicom_value(p, MISSING_INJECTION, hdr)
+    assert json.loads(p.read_text())["InjectionStart"] == 0
+    assert any("dynamic" in m and "-1800" in m for m in messages)
 
 
-def test_problems_flags_disagreement_with_frt():
-    probs = timing.frame_timing_problems(
-        {
-            "FrameTimesStart": [0, 300, 600],
-            "FrameDuration": [300, 300, 300],
-            "FrameReferenceTime": [0, 300, 900],
-            "Manufacturer": "GE",
-        }
-    )
-    assert any("disagrees" in p for p in probs)
-
-
-def test_problems_clean_sidecar():
-    assert (
-        timing.frame_timing_problems(
-            {
-                "FrameTimesStart": [0, 300, 600],
-                "FrameDuration": [300, 300, 300],
-                "FrameReferenceTime": [149.605, 449.605, 749.605],
-                "Manufacturer": "Siemens",
-                "RadionuclideHalfLife": F18,
-                "ScanStart": 0,
-            }
-        )
-        == []
-    )
-
-
-def test_check_frame_timing_repairs_ge(tmp_path):
-    p = tmp_path / "pet.json"
-    p.write_text(
-        json.dumps(
-            {
-                "Manufacturer": "GE",
-                "FrameTimesStart": [0, 0, 0, 0],
-                "FrameDuration": [5, 5, 10, 10],
-                "FrameReferenceTime": [0, 5, 10, 20],
-            }
-        )
-    )
-    check_frame_timing(p)
-    assert json.loads(p.read_text())["FrameTimesStart"] == [0, 5, 10, 20]
-
-
-def test_check_frame_timing_leaves_other_vendors(tmp_path):
-    p = tmp_path / "pet.json"
-    p.write_text(
-        json.dumps(
-            {
-                "Manufacturer": "Philips",
-                "FrameTimesStart": [0, 0],
-                "FrameDuration": [10, 10],
-                "FrameReferenceTime": [5, 15],
-            }
-        )
-    )
-    check_frame_timing(p)
-    assert json.loads(p.read_text())["FrameTimesStart"] == [0, 0]
-
-
-def test_check_frame_timing_noop_when_fine(tmp_path):
-    p = tmp_path / "pet.json"
-    data = {
-        "Manufacturer": "GE",
-        "FrameTimesStart": [0, 5],
-        "FrameDuration": [5, 5],
-        "FrameReferenceTime": [0, 5],
-    }
-    p.write_text(json.dumps(data))
-    check_frame_timing(p)
-    assert json.loads(p.read_text()) == data
+def test_sidecar_static_frame_uses_dicom(tmp_path):
+    p = tmp_path / "sidecar.json"
+    p.write_text(json.dumps({"TimeZero": "14:25:30", "FrameDuration": [1200]}))
+    hdr = _header(RadiopharmaceuticalStartTime="124900")
+    update_json_with_dicom_value(p, MISSING_INJECTION, hdr)
+    assert json.loads(p.read_text())["InjectionStart"] == -5790.0

@@ -311,19 +311,30 @@ def update_json_with_dicom_value(
             missing_values.get("InjectionStart")["key"] is False
             or missing_values.get("InjectionStart")["value"] is False
         ):
-            # BIDS: InjectionStart is DICOM Radiopharmaceutical Start Time (0018,1072)
-            # relative to TimeZero. TimeZero is usually Series Time, which for static
-            # scans is typically about an hour after injection, so this is negative.
-            # Never write a placeholder 0: it looks like a real value and erases
-            # time since injection (needed for SUV and SUVR windows).
-            time_zero = additional_arguments.get("TimeZero") or json_updater.get("TimeZero")
+            time_zero = additional_arguments.get("TimeZero") or json_updater.get(
+                "TimeZero"
+            )
             injection_start = timing.injection_start_seconds(dicom_header, time_zero)
-            if injection_start is not None:
+            if timing.is_dynamic(json_updater, dicom_header):
+                # Dynamic: unchanged behaviour. Scanning normally starts at
+                # injection and TimeZero is set there, so InjectionStart = 0.
+                json_updater.update({"InjectionStart": 0})
+                if injection_start is not None and abs(injection_start) > 60:
+                    logger.warning(
+                        f"InjectionStart set to 0 (dynamic scan), but DICOM "
+                        f"Radiopharmaceutical Start Time (0018,1072) is "
+                        f"{injection_start} s from TimeZero {time_zero}. If the "
+                        "injection did not happen at TimeZero, supply "
+                        "--kwargs InjectionStart=<seconds relative to TimeZero>."
+                    )
+            elif injection_start is not None:
+                # Static: BIDS InjectionStart is (0018,1072) relative to TimeZero.
+                # TimeZero is usually Series Time, typically about an hour after
+                # injection for static scans, so the value is negative. A
+                # placeholder 0 would erase time since injection (needed for SUV).
                 json_updater.update({"InjectionStart": injection_start})
-                # WARNING, not INFO, so it shows in default runs. At some sites
-                # (0018,1072) holds the dose-calibrator measurement time, which
-                # precedes the actual injection by ~30 s to 5 min. Users with the
-                # true injection time (e.g. from paper QA records) should supply it.
+                # At some sites (0018,1072) holds the dose-calibrator measurement
+                # time, ~30 s to 5 min before the actual injection.
                 logger.warning(
                     f"InjectionStart set to {injection_start} s from DICOM "
                     f"Radiopharmaceutical Start Time (0018,1072) relative to TimeZero "

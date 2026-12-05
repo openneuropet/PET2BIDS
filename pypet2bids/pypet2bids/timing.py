@@ -1,5 +1,4 @@
-"""PET timing helpers: injection time, Frame Reference Time conventions, and
-consistency checks for FrameTimesStart.
+"""PET timing helpers: InjectionStart from the DICOM header.
 
 Background
 ----------
@@ -9,30 +8,19 @@ Background
   InjectionStart is negative. In 331 static/whole-body series from the NCI
   Imaging Data Commons (v25), Series Time was a median of 65.6 min after
   injection.
-* Frame Reference Time (0054,1300) is "implementation dependent" (DICOM PS3.3
-  C.8.9.4.1.5). In a survey of 428 IDC series, GE wrote the frame start,
-  Philips the arithmetic midpoint, and Siemens the midpoint for frames up to
-  90 s and the DICOM "Tave" for frames of 120 s or more.
 """
 
 from __future__ import annotations
 
-import math
-from typing import Sequence
 
 __all__ = [
     "dicom_time_to_seconds",
-    "frame_reference_offset",
-    "frame_starts_from_reference_times",
-    "frame_timing_problems",
     "injection_start_seconds",
-    "tave_offset",
+    "is_dynamic",
 ]
 
 _HALF_DAY = 43200.0
 _DAY = 86400.0
-# Siemens switches from midpoint to Tave somewhere between 90 s and 120 s frames.
-SIEMENS_TAVE_MIN_DURATION = 100.0
 
 
 def dicom_time_to_seconds(value) -> float | None:
@@ -92,100 +80,31 @@ def injection_start_seconds(dicom_header, time_zero) -> float | None:
     return round(diff, 3)
 
 
-def tave_offset(duration: float, half_life: float) -> float:
-    """DICOM PS3.3 C.8.9.4.1.5, Example 2: time after frame start at which the
-    activity of a decaying source equals its frame average,
-    Tave = (1/lambda) * ln(lambda*T / (1 - exp(-lambda*T)))."""
-    if duration <= 0:
-        return 0.0
-    lam = math.log(2) / half_life
-    x = lam * duration
-    if x < 1e-9:
-        return duration / 2
-    return math.log(x / -math.expm1(-x)) / lam
+def is_dynamic(sidecar, dicom_header=None) -> bool:
+    """True if the series has more than one time frame.
 
-
-def frame_reference_offset(
-    manufacturer: str | None, duration: float, half_life: float | None
-) -> float | None:
-    """Offset of Frame Reference Time from the frame start, by vendor.
-    Returns None for vendors whose convention hasn't been established."""
-    m = (manufacturer or "").upper()
-    if m.startswith("GE"):
-        return 0.0
-    if m.startswith("PHILIPS"):
-        return duration / 2
-    if m.startswith("SIEMENS"):
-        if duration < SIEMENS_TAVE_MIN_DURATION or not half_life:
-            return duration / 2
-        return tave_offset(duration, half_life)
-    return None
-
-
-def frame_starts_from_reference_times(
-    frame_reference_times: Sequence[float],
-    durations: Sequence[float],
-    manufacturer: str | None,
-    half_life: float | None,
-) -> list | None:
-    """Frame start times (s) from FrameReferenceTime (s) using the vendor rule,
-    or None if the vendor rule is unknown."""
-    starts = []
-    for frt, dur in zip(frame_reference_times, durations):
-        off = frame_reference_offset(manufacturer, float(dur), half_life)
-        if off is None:
-            return None
-        starts.append(round(float(frt) - off, 3))
-    return starts
-
-
-def frame_timing_problems(sidecar: dict, tolerance: float = 1.5) -> list:
-    """Return human-readable problems with frame timing in a PET sidecar."""
-    problems = []
-    fts = sidecar.get("FrameTimesStart")
-    dur = sidecar.get("FrameDuration")
-    frt = sidecar.get("FrameReferenceTime")
-    if isinstance(fts, list) and len(fts) > 1:
-        if len(set(fts)) < len(fts):
-            problems.append(
-                "FrameTimesStart repeats values across frames "
-                f"({len(fts) - len(set(fts))} duplicates); frames cannot share a start time"
+    Uses the number of frames in the sidecar's FrameDuration (or
+    FrameTimesStart), falling back to DICOM Number of Time Slices (0054,0101)
+    and Series Type (0054,1000). A single-frame series, including a multi-bed
+    whole-body scan, counts as static.
+    """
+    for key in ("FrameDuration", "FrameTimesStart"):
+        value = sidecar.get(key) if sidecar is not None else None
+        if isinstance(value, (list, tuple)):
+            return len(value) > 1
+    if dicom_header is not None:
+        slices = dicom_header.get("NumberOfTimeSlices")
+        try:
+            if slices is not None:
+                return int(slices) > 1
+        except (TypeError, ValueError):
+            pass
+        series_type = dicom_header.get("SeriesType")
+        if series_type:
+            first = (
+                series_type[0]
+                if not isinstance(series_type, str)
+                else series_type.split("\\")[0]
             )
-        if isinstance(dur, list) and len(dur) == len(fts):
-            overlaps = [
-                i
-                for i in range(len(fts) - 1)
-                if fts[i] + dur[i] > fts[i + 1] + tolerance
-            ]
-            if overlaps:
-                problems.append(
-                    f"FrameTimesStart + FrameDuration overlaps the next frame at {len(overlaps)} frame(s)"
-                )
-    if (
-        isinstance(fts, list)
-        and isinstance(frt, list)
-        and isinstance(dur, list)
-        and len(fts) == len(frt) == len(dur)
-        and len(set(fts)) == len(fts)
-    ):
-        expected = frame_starts_from_reference_times(
-            frt, dur, sidecar.get("Manufacturer"), sidecar.get("RadionuclideHalfLife")
-        )
-        if expected is not None:
-            shifts = [a - b for a, b in zip(fts, expected)]
-            if max(shifts) - min(shifts) > tolerance:
-                problems.append(
-                    "FrameTimesStart disagrees with FrameReferenceTime under the "
-                    f"{sidecar.get('Manufacturer')} convention (spread {max(shifts) - min(shifts):.1f} s)"
-                )
-    scan_start = sidecar.get("ScanStart")
-    if (
-        isinstance(fts, list)
-        and fts
-        and isinstance(scan_start, (int, float))
-        and fts[0] < scan_start - tolerance
-    ):
-        problems.append(
-            f"first FrameTimesStart ({fts[0]} s) is before ScanStart ({scan_start} s)"
-        )
-    return problems
+            return str(first).strip().upper() == "DYNAMIC"
+    return False
