@@ -474,8 +474,10 @@ def read_ecat(
 
     if collect_pixel_data:
         # return 4d array instead of list of 3d arrays
+        # calibrated frames are floats, keep them as floats (as readECAT7.m does)
         pixel_data_matrix_4d = numpy.zeros(
-            tuple(image_size + [len(data)]), dtype=numpy.dtype(pixel_data_type)
+            tuple(image_size + [len(data)]),
+            dtype=numpy.float64 if calibrated else numpy.dtype(pixel_data_type),
         )
         for index, frame in enumerate(data):
             pixel_data_matrix_4d[:, :, :, index] = frame

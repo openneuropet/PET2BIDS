@@ -1,4 +1,5 @@
 import copy
+import gzip
 import json
 import os
 import pathlib
@@ -237,3 +238,19 @@ def test_spreadsheets_produce_valid_conversion_ecatpet2bids(tmp_path):
     )
 
     assert validate_ecat_w_spreadsheet.returncode == 0
+
+
+def test_read_ecat_calibrated_keeps_fractions(tmp_path):
+    from pypet2bids.read_ecat import read_ecat
+
+    ecat_copy = tmp_path / "ECAT7_multiframe.v"
+    with gzip.open(ecat_file_path, "rb") as infile:
+        ecat_copy.write_bytes(infile.read())
+    main_header, subheaders, raw = read_ecat(str(ecat_copy))
+    _, _, calibrated = read_ecat(str(ecat_copy), calibrated=True)
+    assert numpy.issubdtype(calibrated.dtype, numpy.floating)
+    for index, subheader in enumerate(subheaders):
+        factor = subheader["SCALE_FACTOR"] * main_header["ECAT_CALIBRATION_FACTOR"]
+        numpy.testing.assert_allclose(
+            calibrated[..., index], raw[..., index] * factor, rtol=1e-12
+        )
